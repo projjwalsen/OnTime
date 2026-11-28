@@ -16,10 +16,10 @@ export function escapeHtml(unsafe: string | null | undefined): string {
 }
 
 /**
- * Format currency amount.
+ * Format currency amount in dollars.
  */
-export function formatCurrency(amount: number, currency = '₹'): string {
-  return `${currency}${amount.toLocaleString('en-IN', {
+export function formatCurrency(amount: number, currency = '$'): string {
+  return `${currency}${amount.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
