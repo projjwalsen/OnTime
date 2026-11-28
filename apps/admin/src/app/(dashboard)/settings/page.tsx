@@ -1,7 +1,15 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, Server, AlertCircle, Key, Receipt, HelpCircle } from 'lucide-react';
+import {
+  ShieldCheck,
+  Server,
+  AlertCircle,
+  Key,
+  Receipt,
+  HelpCircle,
+  ShieldAlert,
+} from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { api } from '../../../lib/api';
 import { Card } from '../../../components/ui/Card';
@@ -28,6 +36,12 @@ export default function SettingsPage() {
   const [taxLoading, setTaxLoading] = useState(true);
   const [savingTax, setSavingTax] = useState(false);
 
+  // Temporary Generic OTP Fallback Settings
+  const [genericOtpEnabled, setGenericOtpEnabled] = useState<boolean>(true);
+  const [genericOtpCode, setGenericOtpCode] = useState<string>('1234');
+  const [genericOtpLoading, setGenericOtpLoading] = useState(true);
+  const [savingGenericOtp, setSavingGenericOtp] = useState(false);
+
   // Health Stats
   const [healthData, setHealthData] = useState<{
     status: string;
@@ -40,10 +54,12 @@ export default function SettingsPage() {
     async function loadInitialData() {
       setHealthLoading(true);
       setTaxLoading(true);
+      setGenericOtpLoading(true);
       try {
-        const [healthRes, taxRes] = await Promise.all([
+        const [healthRes, taxRes, genericOtpRes] = await Promise.all([
           api.checkHealth().catch(() => ({ success: false, data: null })),
           api.getTaxSettings().catch(() => ({ success: false, data: null })),
+          api.getGenericOtpSettings().catch(() => ({ success: false, data: null })),
         ]);
 
         if (healthRes.success && healthRes.data) {
@@ -57,11 +73,17 @@ export default function SettingsPage() {
           setTaxRate(taxRes.data.taxRate ?? 0);
           setTaxEnabled(!!taxRes.data.isEnabled);
         }
+
+        if (genericOtpRes.success && genericOtpRes.data) {
+          setGenericOtpEnabled(!!genericOtpRes.data.isEnabled);
+          setGenericOtpCode(genericOtpRes.data.otpCode || '1234');
+        }
       } catch {
         setHealthData({ status: 'offline' });
       } finally {
         setHealthLoading(false);
         setTaxLoading(false);
+        setGenericOtpLoading(false);
       }
     }
 
@@ -98,6 +120,42 @@ export default function SettingsPage() {
       toastError('An unexpected error occurred while saving tax settings');
     } finally {
       setSavingTax(false);
+    }
+  };
+
+  const handleSaveGenericOtpSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const cleanedCode = genericOtpCode.trim();
+    if (!/^\d{4}$/.test(cleanedCode)) {
+      toastError('Generic OTP code must be a 4-digit number');
+      return;
+    }
+
+    setSavingGenericOtp(true);
+    try {
+      const res = await api.updateGenericOtpSettings({
+        isEnabled: genericOtpEnabled,
+        otpCode: cleanedCode,
+      });
+
+      if (res.success) {
+        success(
+          genericOtpEnabled
+            ? `Temporary generic OTP (${cleanedCode}) enabled for all verification flows!`
+            : 'Temporary generic OTP fallback has been disabled.',
+        );
+        if (res.data) {
+          setGenericOtpEnabled(res.data.isEnabled);
+          setGenericOtpCode(res.data.otpCode);
+        }
+      } else {
+        toastError(res.error || 'Failed to save generic OTP settings');
+      }
+    } catch {
+      toastError('An unexpected error occurred while saving generic OTP settings');
+    } finally {
+      setSavingGenericOtp(false);
     }
   };
 
@@ -488,6 +546,127 @@ export default function SettingsPage() {
                   style={{ width: 'auto', alignSelf: 'flex-start' }}
                 >
                   Save & Apply Tax Settings
+                </Button>
+              </form>
+            )}
+          </Card>
+
+          {/* Temporary Generic OTP Fallback Card */}
+          <Card>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '1.25rem',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '8px',
+                    backgroundColor: '#fef3c7',
+                    color: '#d97706',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <ShieldAlert size={20} />
+                </div>
+                <div>
+                  <h3 style={{ fontSize: '1.05rem', fontWeight: 600, color: '#0f172a' }}>
+                    Temporary Generic OTP Fallback
+                  </h3>
+                  <p style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                    Universal 4-digit OTP accepted across login, registration, password reset &
+                    email change
+                  </p>
+                </div>
+              </div>
+              <Badge variant={genericOtpEnabled ? 'warning' : 'success'}>
+                {genericOtpEnabled ? 'Fallback Active' : 'Disabled'}
+              </Badge>
+            </div>
+
+            {genericOtpLoading ? (
+              <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>
+                Loading generic OTP configuration...
+              </div>
+            ) : (
+              <form
+                onSubmit={handleSaveGenericOtpSettings}
+                style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    padding: '10px 14px',
+                    backgroundColor: genericOtpEnabled ? '#fffbeb' : '#f8fafc',
+                    border: `1px solid ${genericOtpEnabled ? '#fde68a' : '#e2e8f0'}`,
+                    borderRadius: '8px',
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => setGenericOtpEnabled(!genericOtpEnabled)}
+                >
+                  <input
+                    type="checkbox"
+                    id="genericOtpEnabled"
+                    checked={genericOtpEnabled}
+                    onChange={(e) => setGenericOtpEnabled(e.target.checked)}
+                    style={{ width: '18px', height: '18px', cursor: 'pointer' }}
+                  />
+                  <label
+                    htmlFor="genericOtpEnabled"
+                    style={{
+                      cursor: 'pointer',
+                      fontSize: '0.875rem',
+                      fontWeight: 600,
+                      color: genericOtpEnabled ? '#92400e' : '#475569',
+                    }}
+                  >
+                    Allow temporary generic OTP across all verification flows
+                  </label>
+                </div>
+
+                <Input
+                  label="Generic OTP Code (4 digits)"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  placeholder="e.g. 1234"
+                  value={genericOtpCode}
+                  onChange={(e) => setGenericOtpCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  required
+                />
+
+                <div
+                  style={{
+                    backgroundColor: '#fffbeb',
+                    border: '1px solid #fde68a',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    fontSize: '0.785rem',
+                    color: '#92400e',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  Temporary workaround for email delivery issues (e.g., Fiji mail outages). Real
+                  emailed OTPs continue to work normally. Disable this toggle once email delivery is
+                  fully restored.
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  isLoading={savingGenericOtp}
+                  style={{ width: 'auto', alignSelf: 'flex-start' }}
+                >
+                  Save Generic OTP Settings
                 </Button>
               </form>
             )}

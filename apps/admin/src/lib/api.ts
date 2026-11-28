@@ -78,6 +78,8 @@ import {
   type CustomerProductPurchaseHistory,
   type TaxSettings,
   type UpdateTaxSettingsDto,
+  type GenericOtpSettings,
+  type UpdateGenericOtpSettingsDto,
   type Cart,
   type CartItemInputDto,
   type CartPreviewDto,
@@ -1403,6 +1405,19 @@ class ApiClient {
 
   async updateTaxSettings(dto: UpdateTaxSettingsDto): Promise<ApiResponse<TaxSettings>> {
     return this.request<TaxSettings>('/settings/tax', {
+      method: 'PUT',
+      body: JSON.stringify(dto),
+    });
+  }
+
+  async getGenericOtpSettings(): Promise<ApiResponse<GenericOtpSettings>> {
+    return this.request<GenericOtpSettings>('/settings/generic-otp');
+  }
+
+  async updateGenericOtpSettings(
+    dto: UpdateGenericOtpSettingsDto,
+  ): Promise<ApiResponse<GenericOtpSettings>> {
+    return this.request<GenericOtpSettings>('/settings/generic-otp', {
       method: 'PUT',
       body: JSON.stringify(dto),
     });

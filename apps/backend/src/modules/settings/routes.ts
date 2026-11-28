@@ -1,9 +1,14 @@
 import { Router } from 'express';
-import { getTaxSettings, updateTaxSettings } from './controller';
+import {
+  getTaxSettings,
+  updateTaxSettings,
+  getGenericOtpSettings,
+  updateGenericOtpSettings,
+} from './controller';
 import { authMiddleware } from '../../middleware/auth.middleware';
 import { requireDistributorAdmin } from '../../middleware/rbac.middleware';
 import { validateBody } from '../../middleware/validate.middleware';
-import { updateTaxSettingsSchema } from './validator';
+import { updateTaxSettingsSchema, updateGenericOtpSettingsSchema } from './validator';
 
 const router = Router();
 
@@ -29,5 +34,23 @@ router.put(
   updateTaxSettings,
 );
 
-export default router;
+/**
+ * @route   GET /api/v1/settings/generic-otp
+ * @desc    Get temporary generic OTP fallback settings
+ * @access  Protected (Distributor Super Admin only)
+ */
+router.get('/generic-otp', requireDistributorAdmin, getGenericOtpSettings);
 
+/**
+ * @route   PUT /api/v1/settings/generic-otp
+ * @desc    Update temporary generic OTP fallback settings
+ * @access  Protected (Distributor Super Admin only)
+ */
+router.put(
+  '/generic-otp',
+  requireDistributorAdmin,
+  validateBody(updateGenericOtpSettingsSchema),
+  updateGenericOtpSettings,
+);
+
+export default router;

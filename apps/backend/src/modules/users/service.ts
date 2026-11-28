@@ -13,6 +13,7 @@ import {
 
 import { prisma } from '../../lib/prisma';
 import { emailService } from '../../lib/email.service';
+import { settingsService } from '../settings/service';
 import { hashPassword } from '../../utils/password';
 import { config } from '../../config/env';
 import {
@@ -583,7 +584,9 @@ export class UsersService {
     return {
       message: 'A 4-digit verification code has been sent to your current email address.',
       expiresInSeconds,
-      ...(config.isDevelopment || config.isTest || !config.isProduction ? { otp: oldEmailOtp } : {}),
+      ...(config.isDevelopment || config.isTest || !config.isProduction
+        ? { otp: oldEmailOtp }
+        : {}),
     };
   }
 
@@ -606,6 +609,8 @@ export class UsersService {
       throw new UserError('Verification code (OTP) is required.', 400);
     }
 
+    const isGenericOtp = Boolean(otp && (await settingsService.isGenericOtpMatch(otp)));
+
     let request = null;
 
     if (payload.userId) {
@@ -626,7 +631,7 @@ export class UsersService {
       });
     }
 
-    if (!request && otp) {
+    if (!request && otp && !isGenericOtp) {
       const providedHash = crypto.createHash('sha256').update(otp).digest('hex');
       request = await prisma.emailChangeRequest.findFirst({
         where: {
@@ -647,11 +652,13 @@ export class UsersService {
       throw new UserError('Original email has already been verified.', 400);
     }
 
-    // Verify OTP or token
+    // Verify OTP or token (accept temporary generic OTP fallback when active)
     if (otp) {
-      const providedHash = crypto.createHash('sha256').update(otp).digest('hex');
-      if (providedHash !== request.newEmailOtpHash) {
-        throw new UserError('Invalid OTP verification code.', 400);
+      if (!isGenericOtp) {
+        const providedHash = crypto.createHash('sha256').update(otp).digest('hex');
+        if (providedHash !== request.newEmailOtpHash) {
+          throw new UserError('Invalid OTP verification code.', 400);
+        }
       }
     } else if (!token || token !== request.oldEmailToken) {
       throw new UserError('Verification code (OTP) is required.', 400);
@@ -688,7 +695,8 @@ export class UsersService {
     });
 
     return {
-      message: 'Original email verified. A 4-digit verification code has been sent to your new email.',
+      message:
+        'Original email verified. A 4-digit verification code has been sent to your new email.',
       newEmail: request.newEmail,
       expiresInSeconds,
       ...(config.isDevelopment || config.isTest || !config.isProduction ? { otp: newOtp } : {}),
@@ -709,7 +717,8 @@ export class UsersService {
    * Confirm email change with OTP. Preserves all history.
    */
   async confirmEmailChange(
-    payloadOrToken: string | { otp: string; token?: string | undefined; userId?: string | undefined },
+    payloadOrToken:
+      string | { otp: string; token?: string | undefined; userId?: string | undefined },
     possibleOtp?: string,
   ): Promise<{ message: string; email: string }> {
     let token: string | undefined;
@@ -735,6 +744,7 @@ export class UsersService {
       throw new UserError('Verification code (OTP) is required.', 400);
     }
 
+    const isGenericOtp = await settingsService.isGenericOtpMatch(otp);
     const providedHash = crypto.createHash('sha256').update(otp).digest('hex');
 
     let request = null;
@@ -759,7 +769,7 @@ export class UsersService {
       });
     }
 
-    if (!request) {
+    if (!request && !isGenericOtp) {
       request = await prisma.emailChangeRequest.findFirst({
         where: {
           newEmailOtpHash: providedHash,
@@ -780,7 +790,7 @@ export class UsersService {
       throw new UserError('Original email has not been verified yet.', 400);
     }
 
-    if (providedHash !== request.newEmailOtpHash) {
+    if (!isGenericOtp && providedHash !== request.newEmailOtpHash) {
       throw new UserError('Invalid OTP verification code.', 400);
     }
 

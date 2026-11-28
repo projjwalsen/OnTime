@@ -22,6 +22,7 @@ import {
 } from '@ontime/shared';
 import { prisma } from '../../lib/prisma';
 import { emailService } from '../../lib/email.service';
+import { settingsService } from '../settings/service';
 import { hashPassword, comparePassword } from '../../utils/password';
 import {
   signAccessToken,
@@ -739,11 +740,16 @@ export class AuthService {
     });
 
     // Send registration verification OTP email
-    await emailService.sendRegistrationOtpEmail(
+    await this.sendOtpEmailWithFallback(
+      () =>
+        emailService.sendRegistrationOtpEmail(
+          email,
+          otp,
+          config.otpExpiryMinutes,
+          dto.businessName,
+        ),
+      'registration',
       email,
-      otp,
-      config.otpExpiryMinutes,
-      dto.businessName,
     );
 
     return {
@@ -772,6 +778,149 @@ export class AuthService {
    */
   private generateOtp(): string {
     return crypto.randomInt(1000, 10000).toString();
+  }
+
+  /**
+   * Dispatch an OTP email, allowing the flow to continue if generic OTP fallback is active
+   * and SMTP delivery fails.
+   */
+  private async sendOtpEmailWithFallback(
+    sendFn: () => Promise<void>,
+    purpose: string,
+    email: string,
+  ): Promise<void> {
+    try {
+      await sendFn();
+    } catch (err) {
+      const genericOtpEnabled = await settingsService.isGenericOtpEnabled();
+      if (!genericOtpEnabled) {
+        throw err;
+      }
+      console.warn(
+        `[AuthService] Failed to send ${purpose} OTP email to ${email}; continuing with generic OTP fallback enabled:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  /**
+   * Verify a submitted OTP against either the active temporary generic OTP or the latest stored OtpCode.
+   */
+  private async verifyOtpCode(
+    email: string,
+    purpose: OtpPurpose,
+    submittedOtp: string,
+    options: { consumeOnSuccess?: boolean } = {},
+  ): Promise<{ matchedByGenericOtp: boolean; otpRecordId?: string }> {
+    const consumeOnSuccess = options.consumeOnSuccess ?? true;
+
+    if (await settingsService.isGenericOtpMatch(submittedOtp)) {
+      if (consumeOnSuccess) {
+        await prisma.otpCode.updateMany({
+          where: {
+            email,
+            purpose,
+            usedAt: null,
+          },
+          data: {
+            usedAt: new Date(),
+          },
+        });
+      }
+      return { matchedByGenericOtp: true };
+    }
+
+    const latestOtp = await prisma.otpCode.findFirst({
+      where: {
+        email,
+        purpose,
+        usedAt: null,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!latestOtp) {
+      throw new AuthError('Invalid or expired verification code. Please request a new code.', 400);
+    }
+
+    if (latestOtp.expiresAt < new Date()) {
+      await prisma.otpCode.update({
+        where: { id: latestOtp.id },
+        data: { usedAt: new Date() },
+      });
+      throw new AuthError('Verification code has expired. Please request a new code.', 400);
+    }
+
+    if (latestOtp.attempts >= config.otpMaxAttempts) {
+      await prisma.otpCode.update({
+        where: { id: latestOtp.id },
+        data: { usedAt: new Date() },
+      });
+      throw new AuthError(
+        'Maximum verification attempts exceeded. Please request a new code.',
+        400,
+      );
+    }
+
+    const expectedHash = this.hashOtp(submittedOtp);
+    if (latestOtp.codeHash !== expectedHash) {
+      const updatedOtp = await prisma.otpCode.update({
+        where: { id: latestOtp.id },
+        data: { attempts: { increment: 1 } },
+      });
+      const remainingAttempts = config.otpMaxAttempts - updatedOtp.attempts;
+      if (remainingAttempts <= 0) {
+        await prisma.otpCode.update({
+          where: { id: latestOtp.id },
+          data: { usedAt: new Date() },
+        });
+        throw new AuthError(
+          'Maximum verification attempts exceeded. Please request a new code.',
+          400,
+        );
+      }
+      throw new AuthError(
+        `Invalid verification code. ${remainingAttempts} attempt(s) remaining.`,
+        400,
+      );
+    }
+
+    if (consumeOnSuccess) {
+      await prisma.otpCode.update({
+        where: { id: latestOtp.id },
+        data: { usedAt: new Date() },
+      });
+    }
+
+    return { matchedByGenericOtp: false, otpRecordId: latestOtp.id };
+  }
+
+  /**
+   * Mark a verified OTP record (or any open OTPs for generic fallback) as consumed.
+   */
+  private async markOtpConsumed(
+    email: string,
+    purpose: OtpPurpose,
+    otpCheck: { matchedByGenericOtp: boolean; otpRecordId?: string },
+  ): Promise<void> {
+    if (otpCheck.otpRecordId) {
+      await prisma.otpCode.update({
+        where: { id: otpCheck.otpRecordId },
+        data: { usedAt: new Date() },
+      });
+      return;
+    }
+
+    if (otpCheck.matchedByGenericOtp) {
+      await prisma.otpCode.updateMany({
+        where: {
+          email,
+          purpose,
+          usedAt: null,
+        },
+        data: { usedAt: new Date() },
+      });
+    }
   }
 
   /**
@@ -854,7 +1003,11 @@ export class AuthService {
     });
 
     // Send email notification
-    await emailService.sendLoginOtpEmail(email, otp, config.otpExpiryMinutes);
+    await this.sendOtpEmailWithFallback(
+      () => emailService.sendLoginOtpEmail(email, otp, config.otpExpiryMinutes),
+      'login',
+      email,
+    );
 
     return {
       message: 'A verification code has been sent to your email address.',
@@ -870,65 +1023,8 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const submittedOtp = dto.otp.trim();
 
-    const latestOtp = await prisma.otpCode.findFirst({
-      where: {
-        email,
-        purpose: OtpPurpose.LOGIN,
-        usedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!latestOtp) {
-      throw new AuthError('Invalid or expired verification code. Please request a new code.', 400);
-    }
-
-    if (latestOtp.expiresAt < new Date()) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError('Verification code has expired. Please request a new code.', 400);
-    }
-
-    if (latestOtp.attempts >= config.otpMaxAttempts) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError(
-        'Maximum verification attempts exceeded. Please request a new code.',
-        400,
-      );
-    }
-
-    const expectedHash = this.hashOtp(submittedOtp);
-    if (latestOtp.codeHash !== expectedHash) {
-      const updatedOtp = await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { attempts: { increment: 1 } },
-      });
-      const remainingAttempts = config.otpMaxAttempts - updatedOtp.attempts;
-      if (remainingAttempts <= 0) {
-        await prisma.otpCode.update({
-          where: { id: latestOtp.id },
-          data: { usedAt: new Date() },
-        });
-        throw new AuthError(
-          'Maximum verification attempts exceeded. Please request a new code.',
-          400,
-        );
-      }
-      throw new AuthError(
-        `Invalid verification code. ${remainingAttempts} attempt(s) remaining.`,
-        400,
-      );
-    }
-
-    // Mark OTP as used
-    await prisma.otpCode.update({
-      where: { id: latestOtp.id },
-      data: { usedAt: new Date() },
+    const otpCheck = await this.verifyOtpCode(email, OtpPurpose.LOGIN, submittedOtp, {
+      consumeOnSuccess: false,
     });
 
     const user = await prisma.user.findUnique({
@@ -952,6 +1048,8 @@ export class AuthService {
         403,
       );
     }
+
+    await this.markOtpConsumed(email, OtpPurpose.LOGIN, otpCheck);
 
     const userRole = user.role as unknown as UserRole;
 
@@ -1056,7 +1154,11 @@ export class AuthService {
       },
     });
 
-    await emailService.sendPasswordResetOtpEmail(email, otp, config.otpExpiryMinutes);
+    await this.sendOtpEmailWithFallback(
+      () => emailService.sendPasswordResetOtpEmail(email, otp, config.otpExpiryMinutes),
+      'password reset',
+      email,
+    );
 
     return {
       message: 'If an account exists with this email, a password reset code has been sent.',
@@ -1074,59 +1176,21 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const submittedOtp = dto.otp.trim();
 
-    const latestOtp = await prisma.otpCode.findFirst({
-      where: {
-        email,
-        purpose: OtpPurpose.PASSWORD_RESET,
-        usedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
+    const otpCheck = await this.verifyOtpCode(email, OtpPurpose.PASSWORD_RESET, submittedOtp, {
+      consumeOnSuccess: false,
     });
 
-    if (!latestOtp) {
-      throw new AuthError('Invalid or expired verification code. Please request a new code.', 400);
-    }
-
-    if (latestOtp.expiresAt < new Date()) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
+    if (otpCheck.matchedByGenericOtp) {
+      const user = await prisma.user.findUnique({
+        where: { email },
+        select: { id: true, isActive: true },
       });
-      throw new AuthError('Verification code has expired. Please request a new code.', 400);
-    }
-
-    if (latestOtp.attempts >= config.otpMaxAttempts) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError(
-        'Maximum verification attempts exceeded. Please request a new code.',
-        400,
-      );
-    }
-
-    const expectedHash = this.hashOtp(submittedOtp);
-    if (latestOtp.codeHash !== expectedHash) {
-      const updatedOtp = await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { attempts: { increment: 1 } },
-      });
-      const remainingAttempts = config.otpMaxAttempts - updatedOtp.attempts;
-      if (remainingAttempts <= 0) {
-        await prisma.otpCode.update({
-          where: { id: latestOtp.id },
-          data: { usedAt: new Date() },
-        });
+      if (!user || !user.isActive) {
         throw new AuthError(
-          'Maximum verification attempts exceeded. Please request a new code.',
+          'Invalid or expired verification code. Please request a new code.',
           400,
         );
       }
-      throw new AuthError(
-        `Invalid verification code. ${remainingAttempts} attempt(s) remaining.`,
-        400,
-      );
     }
 
     return {
@@ -1142,60 +1206,9 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const submittedOtp = dto.otp.trim();
 
-    const latestOtp = await prisma.otpCode.findFirst({
-      where: {
-        email,
-        purpose: OtpPurpose.PASSWORD_RESET,
-        usedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
+    const otpCheck = await this.verifyOtpCode(email, OtpPurpose.PASSWORD_RESET, submittedOtp, {
+      consumeOnSuccess: false,
     });
-
-    if (!latestOtp) {
-      throw new AuthError('Invalid or expired verification code. Please request a new code.', 400);
-    }
-
-    if (latestOtp.expiresAt < new Date()) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError('Verification code has expired. Please request a new code.', 400);
-    }
-
-    if (latestOtp.attempts >= config.otpMaxAttempts) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError(
-        'Maximum verification attempts exceeded. Please request a new code.',
-        400,
-      );
-    }
-
-    const expectedHash = this.hashOtp(submittedOtp);
-    if (latestOtp.codeHash !== expectedHash) {
-      const updatedOtp = await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { attempts: { increment: 1 } },
-      });
-      const remainingAttempts = config.otpMaxAttempts - updatedOtp.attempts;
-      if (remainingAttempts <= 0) {
-        await prisma.otpCode.update({
-          where: { id: latestOtp.id },
-          data: { usedAt: new Date() },
-        });
-        throw new AuthError(
-          'Maximum verification attempts exceeded. Please request a new code.',
-          400,
-        );
-      }
-      throw new AuthError(
-        `Invalid verification code. ${remainingAttempts} attempt(s) remaining.`,
-        400,
-      );
-    }
 
     const user = await prisma.user.findUnique({
       where: { email },
@@ -1216,10 +1229,21 @@ export class AuthService {
         });
 
         // Mark OTP as used
-        await tx.otpCode.update({
-          where: { id: latestOtp.id },
-          data: { usedAt: new Date() },
-        });
+        if (otpCheck.otpRecordId) {
+          await tx.otpCode.update({
+            where: { id: otpCheck.otpRecordId },
+            data: { usedAt: new Date() },
+          });
+        } else if (otpCheck.matchedByGenericOtp) {
+          await tx.otpCode.updateMany({
+            where: {
+              email,
+              purpose: OtpPurpose.PASSWORD_RESET,
+              usedAt: null,
+            },
+            data: { usedAt: new Date() },
+          });
+        }
 
         // Revoke all active refresh tokens for this user
         await tx.refreshToken.updateMany({
@@ -1301,11 +1325,16 @@ export class AuthService {
     });
 
     // Send email notification
-    await emailService.sendRegistrationOtpEmail(
+    await this.sendOtpEmailWithFallback(
+      () =>
+        emailService.sendRegistrationOtpEmail(
+          email,
+          otp,
+          config.otpExpiryMinutes,
+          user.organisation?.name,
+        ),
+      'registration',
       email,
-      otp,
-      config.otpExpiryMinutes,
-      user.organisation?.name,
     );
 
     return {
@@ -1324,65 +1353,8 @@ export class AuthService {
     const email = dto.email.toLowerCase().trim();
     const submittedOtp = dto.otp.trim();
 
-    const latestOtp = await prisma.otpCode.findFirst({
-      where: {
-        email,
-        purpose: OtpPurpose.REGISTRATION,
-        usedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!latestOtp) {
-      throw new AuthError('Invalid or expired verification code. Please request a new code.', 400);
-    }
-
-    if (latestOtp.expiresAt < new Date()) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError('Verification code has expired. Please request a new code.', 400);
-    }
-
-    if (latestOtp.attempts >= config.otpMaxAttempts) {
-      await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { usedAt: new Date() },
-      });
-      throw new AuthError(
-        'Maximum verification attempts exceeded. Please request a new code.',
-        400,
-      );
-    }
-
-    const expectedHash = this.hashOtp(submittedOtp);
-    if (latestOtp.codeHash !== expectedHash) {
-      const updatedOtp = await prisma.otpCode.update({
-        where: { id: latestOtp.id },
-        data: { attempts: { increment: 1 } },
-      });
-      const remainingAttempts = config.otpMaxAttempts - updatedOtp.attempts;
-      if (remainingAttempts <= 0) {
-        await prisma.otpCode.update({
-          where: { id: latestOtp.id },
-          data: { usedAt: new Date() },
-        });
-        throw new AuthError(
-          'Maximum verification attempts exceeded. Please request a new code.',
-          400,
-        );
-      }
-      throw new AuthError(
-        `Invalid verification code. ${remainingAttempts} attempt(s) remaining.`,
-        400,
-      );
-    }
-
-    // Mark OTP as used
-    await prisma.otpCode.update({
-      where: { id: latestOtp.id },
-      data: { usedAt: new Date() },
+    const otpCheck = await this.verifyOtpCode(email, OtpPurpose.REGISTRATION, submittedOtp, {
+      consumeOnSuccess: false,
     });
 
     const user = await prisma.user.findUnique({
@@ -1393,6 +1365,8 @@ export class AuthService {
     if (!user) {
       throw new AuthError('User account not found.', 404);
     }
+
+    await this.markOtpConsumed(email, OtpPurpose.REGISTRATION, otpCheck);
 
     return {
       message: 'Retailer account email verified successfully.',
