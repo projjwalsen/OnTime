@@ -161,7 +161,12 @@ export type {
   CustomerOverallPurchaseHistory,
   CustomerProductPurchaseHistory,
 } from './types/reports';
-export type { TaxSettings, UpdateTaxSettingsDto } from './types/settings';
+export type {
+  TaxSettings,
+  UpdateTaxSettingsDto,
+  GenericOtpSettings,
+  UpdateGenericOtpSettingsDto,
+} from './types/settings';
 
 // Constants
 export {

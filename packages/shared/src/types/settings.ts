@@ -15,3 +15,16 @@ export interface UpdateTaxSettingsDto {
   isEnabled?: boolean | undefined;
 }
 
+/**
+ * Temporary Generic OTP fallback settings for regions experiencing email delivery issues.
+ */
+export interface GenericOtpSettings {
+  isEnabled: boolean;
+  otpCode: string;
+  updatedAt?: string | null;
+}
+
+export interface UpdateGenericOtpSettingsDto {
+  isEnabled?: boolean | undefined;
+  otpCode?: string | undefined;
+}

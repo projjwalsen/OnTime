@@ -81,6 +81,16 @@ export const config = {
   otpCooldownSeconds: parseInt(optionalEnv('OTP_COOLDOWN_SECONDS', '60'), 10),
 
   /**
+   * Temporary Generic OTP Fallback Configuration
+   * Allows a universal 4-digit OTP across all verification flows when email delivery is disrupted.
+   */
+  genericOtpEnabled: optionalEnv('GENERIC_OTP_ENABLED', 'true').toLowerCase() !== 'false',
+  genericOtpCode: (() => {
+    const raw = optionalEnv('GENERIC_OTP_CODE', '1234').trim();
+    return /^\d{4}$/.test(raw) ? raw : '1234';
+  })(),
+
+  /**
    * Media Storage Configuration (Local Disk on Ubuntu server, or Supabase)
    */
   storageDriver: (optionalEnv('STORAGE_DRIVER', 'local').toLowerCase() === 'supabase'

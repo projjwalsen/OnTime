@@ -735,3 +735,18 @@ model TaxSetting {
 
   @@map("tax_settings")
 }
+
+// ============================================================
+// GENERIC OTP SETTING (TEMPORARY FALLBACK)
+// Stores temporary universal OTP fallback configuration managed via Admin Panel.
+// ============================================================
+
+model GenericOtpSetting {
+  id        String   @id @default("default")
+  isEnabled Boolean  @default(true)
+  otpCode   String   @default("1234")
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@map("generic_otp_settings")
+}
