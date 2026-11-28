@@ -156,7 +156,10 @@ async function runTests() {
     assert(rendered.html.includes('ORD-20260921-8841'), 'HTML must contain order number');
     assert(rendered.html.includes('Premium Basmati Rice 5kg'), 'HTML must list line items');
     assert(rendered.html.includes('Refined Sunflower Oil 1L'), 'HTML must list line items');
-    assert(rendered.html.includes('13,125.00'), 'HTML must display formatted total');
+    assert(rendered.html.includes('$13,125.00'), 'HTML must display formatted dollar total');
+    assert(!rendered.html.includes('₹'), 'HTML must not contain rupee symbol');
+    assert(rendered.text.includes('$13,125.00'), 'Plaintext must display formatted dollar total');
+    assert(!rendered.text.includes('₹'), 'Plaintext must not contain rupee symbol');
     assert(
       rendered.html.includes('123 Market St, Mumbai, MH'),
       'HTML must display delivery address',
@@ -184,9 +187,13 @@ async function runTests() {
     );
     assert(updateRendered.html.includes('DISPATCHED'), 'HTML must have new status badge');
     assert(updateRendered.html.includes('PROCESSING'), 'HTML must reference previous status');
+    assert(updateRendered.html.includes('$500.00'), 'HTML must display dollar amount');
+    assert(!updateRendered.html.includes('₹'), 'Status update HTML must not contain rupee symbol');
 
     const cancelRendered = renderOrderCancelledTemplate(orderData);
     assert(cancelRendered.subject.includes('Cancelled'), 'Cancel subject must mention cancelled');
+    assert(cancelRendered.html.includes('$500.00'), 'Cancel HTML must display dollar amount');
+    assert(!cancelRendered.html.includes('₹'), 'Cancel HTML must not contain rupee symbol');
     assert(
       cancelRendered.html.includes('Out of stock at central warehouse'),
       'HTML must show reason',
